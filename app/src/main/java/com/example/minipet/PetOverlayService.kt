@@ -17,6 +17,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.abs
@@ -28,7 +29,7 @@ class PetOverlayService : Service() {
     private lateinit var windowManager: WindowManager
     private lateinit var rootView: LinearLayout
     private lateinit var bubbleText: TextView
-    private lateinit var avatarView: TextView
+    private lateinit var avatarView: ImageView
     private lateinit var params: WindowManager.LayoutParams
 
     private val handler = Handler(Looper.getMainLooper())
@@ -53,6 +54,10 @@ class PetOverlayService : Service() {
         startAsForeground()
         setupOverlay()
         scheduleSleep()
+    }
+
+    private fun dpToPx(dp: Int): Int {
+        return (dp * resources.displayMetrics.density).toInt()
     }
 
     private fun startAsForeground() {
@@ -99,11 +104,10 @@ class PetOverlayService : Service() {
             visibility = View.GONE
         }
 
-        avatarView = TextView(this).apply {
-            text = "🧑‍💻"
-            textSize = 52f
-            gravity = Gravity.CENTER
-            setPadding(16, 8, 16, 8)
+        avatarView = ImageView(this).apply {
+            setImageResource(R.drawable.pet_idle)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = LinearLayout.LayoutParams(dpToPx(130), dpToPx(130))
         }
 
         rootView.addView(bubbleText)
@@ -162,7 +166,7 @@ class PetOverlayService : Service() {
                 MotionEvent.ACTION_UP -> {
                     if (!moved) {
                         showBubble("منور يا باشا! 👋")
-                        avatarView.text = "🙋"
+                        avatarView.setImageResource(R.drawable.pet_wave)
                         handler.postDelayed(resetToIdleRunnable, 2500)
                     } else {
                         applyState(PetState.IDLE, "وصلنا!")
@@ -178,13 +182,14 @@ class PetOverlayService : Service() {
 
     private fun applyState(state: PetState, message: String?) {
         currentState = state
-        avatarView.text = when (state) {
-            PetState.IDLE -> "🧍"
-            PetState.WORKING -> "💻"
-            PetState.DONE -> "🎉"
-            PetState.SLEEPING -> "😴"
-            PetState.DRAGGED -> "🙌"
+        val resId = when (state) {
+            PetState.IDLE -> R.drawable.pet_idle
+            PetState.WORKING -> R.drawable.pet_working
+            PetState.DONE -> R.drawable.pet_done
+            PetState.SLEEPING -> R.drawable.pet_sleep
+            PetState.DRAGGED -> R.drawable.pet_drag
         }
+        avatarView.setImageResource(resId)
         if (message != null) {
             showBubble(message)
         } else {
