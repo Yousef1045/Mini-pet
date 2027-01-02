@@ -1,5 +1,8 @@
 package com.example.minipet
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -17,10 +20,13 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.abs
+import kotlin.math.sin
+import kotlin.random.Random
 
 enum class PetState { IDLE, WORKING, DONE, SLEEPING, DRAGGED }
 
@@ -34,9 +40,29 @@ class PetOverlayService : Service() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var currentState = PetState.IDLE
+    private var walkAnimator: ValueAnimator? = null
+    private var isDragging = false
+
+    private val idleMessages = listOf(
+        "أتمشى بين التطبيقات! 🚶",
+        "إيش نفتح اليوم؟",
+        "واقف هنا شوية 😎",
+        "منور الشاشة!"
+    )
+
+    private val roamRunnable: Runnable = object : Runnable {
+        override fun run() {
+            if (currentState == PetState.IDLE && !isDragging) {
+                walkToRandomSpot()
+            }
+            val nextDelay = Random.nextLong(4500L, 8500L)
+            handler.postDelayed(this, nextDelay)
+        }
+    }
 
     private val sleepRunnable = Runnable {
-        if (currentState == PetState.IDLE) {
+        if (currentState == PetState.IDLE && !isDragging) {
+            stopWalking()
             applyState(PetState.SLEEPING, "Zzz... نايم شوية")
         }
     }
@@ -45,6 +71,7 @@ class PetOverlayService : Service() {
         if (currentState != PetState.WORKING) {
             applyState(PetState.IDLE, null)
             scheduleSleep()
+            startRoaming()
         }
     }
 
@@ -54,6 +81,7 @@ class PetOverlayService : Service() {
         startAsForeground()
         setupOverlay()
         scheduleSleep()
+        startRoaming()
     }
 
     private fun dpToPx(dp: Int): Int {
@@ -70,7 +98,7 @@ class PetOverlayService : Service() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
 
         val notification = Notification.Builder(this, channelId)
-            .setContentTitle("الشخصية شغالة على الشاشة")
+            .setContentTitle("الشخصية تتجول على الشاشة")
             .setContentText("أغلقها من التطبيق لإيقافها")
             .setSmallIcon(android.R.drawable.sym_def_app_icon)
             .build()
@@ -107,7 +135,7 @@ class PetOverlayService : Service() {
         avatarView = ImageView(this).apply {
             setImageResource(R.drawable.pet_idle)
             scaleType = ImageView.ScaleType.FIT_CENTER
-            layoutParams = LinearLayout.LayoutParams(dpToPx(130), dpToPx(130))
+            layoutParams = LinearLayout.LayoutParams(dpToPx(115), dpToPx(115))
         }
 
         rootView.addView(bubbleText)
@@ -123,11 +151,78 @@ class PetOverlayService : Service() {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = 120
-            y = 400
+            y = 450
         }
 
         setupTouchListener()
         windowManager.addView(rootView, params)
+    }
+
+    private fun walkToRandomSpot() {
+        val dm = resources.displayMetrics
+        val petW = dpToPx(120)
+        val petH = dpToPx(150)
+
+        val minX = 16
+        val maxX = (dm.widthPixels - petW - 16).coerceAtLeast(minX + 10)
+        val minY = dpToPx(90)
+        val maxY = (dm.heightPixels - petH - dpToPx(90)).coerceAtLeast(minY + 10)
+
+        val startX = params.x
+        val startY = params.y
+        val targetX = Random.nextInt(minX, maxX)
+        val targetY = Random.nextInt(minY, maxY)
+
+        // يلتفت باتجاه المشي
+        avatarView.scaleX = if (targetX >= startX) 1f else -1f
+
+        val duration = Random.nextLong(1600L, 2800L)
+        stopWalking()
+        walkAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            this.duration = duration
+            interpolator = AccelerateDecelerateInterpolator()
+            addUpdateListener { anim ->
+                val f = anim.animatedValue as Float
+                val bob = (sin(f * Math.PI * 5) * dpToPx(8)).toInt()
+                params.x = (startX + (targetX - startX) * f).toInt()
+                params.y = (startY + (targetY - startY) * f).toInt() - abs(bob)
+                safeUpdateLayout()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (currentState == PetState.IDLE && !isDragging && Random.nextInt(100) < 40) {
+                        val msg = idleMessages.random()
+                        showBubble(msg)
+                        avatarView.setImageResource(R.drawable.pet_wave)
+                        handler.postDelayed({
+                            if (currentState == PetState.IDLE && !isDragging) {
+                                avatarView.setImageResource(R.drawable.pet_idle)
+                                bubbleText.visibility = View.GONE
+                            }
+                        }, 2000L)
+                    }
+                }
+            })
+            start()
+        }
+    }
+
+    private fun safeUpdateLayout() {
+        try {
+            if (::rootView.isInitialized && rootView.isAttachedToWindow) {
+                windowManager.updateViewLayout(rootView, params)
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun startRoaming() {
+        handler.removeCallbacks(roamRunnable)
+        handler.postDelayed(roamRunnable, 1500L)
+    }
+
+    private fun stopWalking() {
+        walkAnimator?.cancel()
+        walkAnimator = null
     }
 
     private fun setupTouchListener() {
@@ -140,6 +235,9 @@ class PetOverlayService : Service() {
         avatarView.setOnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
+                    isDragging = true
+                    stopWalking()
+                    handler.removeCallbacks(roamRunnable)
                     handler.removeCallbacks(sleepRunnable)
                     handler.removeCallbacks(resetToIdleRunnable)
                     initialX = params.x
@@ -155,22 +253,25 @@ class PetOverlayService : Service() {
                     val dy = (event.rawY - initialTouchY).toInt()
                     if (abs(dx) > 10 || abs(dy) > 10) {
                         moved = true
+                        avatarView.scaleX = 1f
                         applyState(PetState.DRAGGED, if (dy < -40) "على فين كده؟!" else "نزلني!")
                         params.x = initialX + dx
                         params.y = initialY + dy
-                        windowManager.updateViewLayout(rootView, params)
+                        safeUpdateLayout()
                     }
                     true
                 }
 
                 MotionEvent.ACTION_UP -> {
+                    isDragging = false
+                    avatarView.scaleX = 1f
                     if (!moved) {
                         showBubble("منور يا باشا! 👋")
                         avatarView.setImageResource(R.drawable.pet_wave)
-                        handler.postDelayed(resetToIdleRunnable, 2500)
+                        handler.postDelayed(resetToIdleRunnable, 2500L)
                     } else {
                         applyState(PetState.IDLE, "وصلنا!")
-                        handler.postDelayed(resetToIdleRunnable, 1500)
+                        handler.postDelayed(resetToIdleRunnable, 1500L)
                     }
                     true
                 }
@@ -182,6 +283,7 @@ class PetOverlayService : Service() {
 
     private fun applyState(state: PetState, message: String?) {
         currentState = state
+        if (state != PetState.IDLE) avatarView.scaleX = 1f
         val resId = when (state) {
             PetState.IDLE -> R.drawable.pet_idle
             PetState.WORKING -> R.drawable.pet_working
@@ -204,11 +306,12 @@ class PetOverlayService : Service() {
 
     private fun scheduleSleep() {
         handler.removeCallbacks(sleepRunnable)
-        handler.postDelayed(sleepRunnable, 20_000L)
+        handler.postDelayed(sleepRunnable, 45_000L) // ينام بعد 45 ثانية من غير لمس
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        stopWalking()
         handler.removeCallbacksAndMessages(null)
         if (::rootView.isInitialized) windowManager.removeView(rootView)
         instance = null
@@ -222,13 +325,16 @@ class PetOverlayService : Service() {
         fun updateState(state: PetState, message: String? = null) {
             Handler(Looper.getMainLooper()).post {
                 instance?.let { pet ->
+                    pet.stopWalking()
+                    pet.handler.removeCallbacks(pet.roamRunnable)
                     pet.handler.removeCallbacks(pet.sleepRunnable)
                     pet.handler.removeCallbacks(pet.resetToIdleRunnable)
                     pet.applyState(state, message)
                     if (state == PetState.DONE) {
-                        pet.handler.postDelayed(pet.resetToIdleRunnable, 4000)
+                        pet.handler.postDelayed(pet.resetToIdleRunnable, 4000L)
                     } else if (state == PetState.IDLE) {
                         pet.scheduleSleep()
+                        pet.startRoaming()
                     }
                 }
             }
